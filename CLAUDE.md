@@ -46,7 +46,7 @@ Preserve these intended behaviors unless a change is explicitly requested. In pa
 
 ## Current work: `notebook_to_pdf.py` (branch `pdf_tool`)
 
-Status as of 2026-12-11: first complete version committed on branch `pdf_tool`; not merged. The user is testing it with real teaching notebooks before continuing in a new chat.
+Status as of 2026-12-11: committed on branch `pdf_tool` (last commit `a55453d`); not merged, not pushed. Being tested with real teaching notebooks; the user's findings are fixed one by one (see "Testing history" and "Open points" below).
 
 Background and agreed architecture (do not reopen without a new reason):
 
@@ -56,7 +56,20 @@ Background and agreed architecture (do not reopen without a new reason):
 - Agreed details: built-in Typst fonts; missing local images → warning plus a note in the PDF, no abort; one notebook per call, batches via shell loops (README shows bash and PowerShell).
 - Requirements from the user: a notebook-like look (not pixel-identical), and images embedded in HTML (`<img src="data:...">`, as produced by `embed_images.py`) must be kept.
 
-Handled on purpose: `<img>` tags become Markdown images (alt, width); `<div>`/`<center>`/`<p>` wrapper tags are removed so their content survives; links to unknown labels become plain text (Typst would abort); long words in code/output get zero-width spaces; Windows CRLF from Pandoc is normalized; `text/markdown` and `text/latex` outputs (SymPy) go through the same Pandoc call and win over a PNG of the same formula; a single-formula LaTeX output is set as left-aligned display math; display math wider than the page is set as breakable inline math in display style and scaled only as far as its widest top-level part (fraction, matrix) requires; math: `{\rm x}`- and `\cal{X}`-style font switches become `\mathrm`/`\mathcal`, `\tag{n}` becomes `\qquad (n)` (Pandoc drops it or fails after a letter), and symbol names Pandoc 3.9 writes but Typst 0.15 removed (`dot.circle` etc. → Unicode characters, `sect` → defined in the preamble); MIME types map to fixed file extensions (Typst detects formats by extension). Documented limitations are in the README.
+Handled on purpose (documented limitations are in the README):
+
+- HTML in Markdown: `<img>` tags become Markdown images (alt, width); `<div>`/`<center>`/`<p>` wrapper tags are removed so their content survives; other raw HTML is dropped.
+- Links to unknown labels become plain text (Typst would abort); long words in code/output get zero-width spaces; Windows CRLF from Pandoc is normalized; MIME types map to fixed file extensions (Typst detects formats by extension).
+- Outputs: preference `text/markdown`, `text/latex`, images (PNG, JPEG, GIF, SVG), `text/plain`. Markdown and LaTeX outputs (SymPy) go through the same single Pandoc call as the Markdown cells (parts are collected as `(markdown, template)` tuples in `notebook_to_typst`) and win over a PNG of the same formula. A LaTeX output that is one formula (`$\displaystyle ...$`) or bare LaTeX is set as display math, left-aligned via `#richoutput`.
+- Wide display math (Typst show rule in `PREAMBLE`): if wider than the page, it is set as inline math in display style, which Typst breaks at operators (also inside large parentheses); it is scaled down only as far as its widest top-level part (a fraction or matrix, which cannot break) requires; `top-edge/bottom-edge: "bounds"` prevents overlapping tall lines. Typst cannot measure overflow of a broken paragraph, hence the top-level-part heuristic.
+- TeX math fixes before Pandoc (`prepare_markdown`): `{\rm x}` and `\cal{X}`-style font switches (rm, bf, it, sf, tt, cal) become `\mathrm` etc.; `\tag{n}` becomes `\qquad (n)` (Pandoc drops it, or fails after a letter). After Pandoc: symbol names Pandoc 3.9 writes but Typst 0.15 removed (`dot.circle`, `times.circle`, ... → Unicode characters; `sect` for `\cap` → defined as a symbol in the preamble so prose like "sect. 3" is untouched).
+- Not handled (rare): `\atop` and other macros texmath does not know stay as TeX source with a Pandoc warning.
+
+Testing history (all on Windows, Python 3.12, Pandoc 3.9, Typst 0.15.2):
+
+- `Cosmological_Simulations_III_tutor.ipynb` (astronomy lecture, many `{\rm ...}`, `\odot`, `\tag`): converts cleanly after the math fixes.
+- SymPy course (33 notebooks, executed with nbclient in a uv environment with sympy, numpy, scipy, matplotlib, sympy_plot_backends, ipywidgets, graphviz, nbclient, ipykernel): all convert; this led to the Markdown/LaTeX output rendering and the wide-formula handling. Notebooks that draw expression trees with `graphviz` need the `dot` program (not in the pip package); executed in the user's conda env `physik_mit_sympy_ss2026` (which has `dot`), their SVG outputs convert fine. The course folder has been removed from this checkout again.
+- Visual checks are done by rendering the Typst source to PNG pages (`typst.compile(..., format="png", output="page{p}.png")`) with `notebook_to_typst` and `ImageStore` writing into a persistent directory.
 
 Testing without installing anything permanently:
 
@@ -78,9 +91,9 @@ Get-ChildItem DIR\*.ipynb | ForEach-Object { uv run --no-project --with nbformat
 
 Open points:
 
-- Collect the user's findings from testing real notebooks and fix what fits the decision rule below.
-- Tested on the SymPy course `physik_mit_sympy_tutor_ws2526` (SymPy_Kurs, Woche_*; 33 notebooks, all convert). Notebooks with graphviz trees must be executed in the conda env `physik_mit_sympy_ss2026` (has `dot`); the SVG output then converts fine.
-- Only tested on Windows so far (Python 3.12); macOS and Linux untested; Python 3.9 only checked for dependency availability.
+- Next step: the user has several notebooks with **very** long formulas; check them with the new wide-formula handling. If single fractions or matrices are far wider than the page (and become unreadably small), discuss options before implementing anything (e.g. breaking them is not possible in Typst; alternatives would be more complex).
+- Continue collecting the user's findings from real notebooks and fix what fits the decision rule below.
+- Only tested on Windows so far; macOS and Linux untested; Python 3.9 only checked for dependency availability. The minimum `typst` package version needed by the preamble (`measure` without styles, `layout`, `scale(reflow:)`) is not verified; the symbol-name fixes depend on the Pandoc/Typst versions (newer versions may rename further symbols).
 - Unrelated, pre-existing: `test_clear_output` fails on Windows (it executes the `.sh` file directly, WinError 193). On this Windows checkout the four older scripts show a mode change 755 → 644 in the working tree; it was deliberately not committed.
 
 ## Decision rule
