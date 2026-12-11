@@ -61,7 +61,19 @@ Handled on purpose: `<img>` tags become Markdown images (alt, width); `<div>`/`<
 Testing without installing anything permanently:
 
 ```sh
+# one notebook (writes NOTEBOOK.pdf next to it)
 uv run --no-project --with nbformat --with typst --with pypandoc_binary python notebook_to_pdf.py NOTEBOOK.ipynb
+
+# additionally keep the generated Typst source (NOTEBOOK.typ) for debugging a problem notebook
+uv run --no-project --with nbformat --with typst --with pypandoc_binary python notebook_to_pdf.py NOTEBOOK.ipynb --keep-typst
+
+# many notebooks (bash)
+for nb in DIR/*.ipynb; do uv run --no-project --with nbformat --with typst --with pypandoc_binary python notebook_to_pdf.py "$nb" || echo "failed: $nb"; done
+```
+
+```powershell
+# many notebooks (PowerShell)
+Get-ChildItem DIR\*.ipynb | ForEach-Object { uv run --no-project --with nbformat --with typst --with pypandoc_binary python notebook_to_pdf.py $_.FullName }
 ```
 
 Open points:
