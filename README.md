@@ -127,12 +127,18 @@ Get-ChildItem lectures\*.ipynb | ForEach-Object { python notebook_to_pdf.py $_.F
     tables, colours and other styling are lost.
   - Remote images become links; missing local images become a short note
     (with a warning on stderr).
-  - Code outputs are shown as images (PNG, JPEG, GIF, SVG) or plain text;
-    HTML outputs such as pandas tables appear in their text form, and
-    LaTeX, Markdown, JavaScript and widget outputs are not rendered.
+  - Code outputs are shown as Markdown or LaTeX (e.g. SymPy formulas, set
+    like math in Markdown cells and preferred over a PNG of the same formula),
+    images (PNG, JPEG, GIF, SVG) or plain text; HTML outputs such as pandas
+    tables appear in their text form, and JavaScript and widget outputs are
+    not rendered.
+  - Display formulas wider than the page are broken into several lines at
+    `=`, `+`, `-` etc. Parts that cannot be broken (large fractions or
+    matrices) are scaled down to fit, which can make them small.
   - Math is translated from LaTeX to Typst by Pandoc; unusual macros may not
     be supported (Pandoc then warns, and the formula appears as TeX source).
-    Old font switches such as `{\rm crit}` are converted to `\mathrm{crit}`;
+    Old font switches such as `{\rm crit}` or `\cal{R}` are converted to
+    `\mathrm{crit}` or `\mathcal{R}`;
     equation numbers from `\tag{n}` follow the formula instead of being
     aligned at the right margin.
   - Very long words in code and outputs get invisible break points, which

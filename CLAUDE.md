@@ -56,7 +56,7 @@ Background and agreed architecture (do not reopen without a new reason):
 - Agreed details: built-in Typst fonts; missing local images → warning plus a note in the PDF, no abort; one notebook per call, batches via shell loops (README shows bash and PowerShell).
 - Requirements from the user: a notebook-like look (not pixel-identical), and images embedded in HTML (`<img src="data:...">`, as produced by `embed_images.py`) must be kept.
 
-Handled on purpose: `<img>` tags become Markdown images (alt, width); `<div>`/`<center>`/`<p>` wrapper tags are removed so their content survives; links to unknown labels become plain text (Typst would abort); long words in code/output get zero-width spaces; Windows CRLF from Pandoc is normalized; math: `{\rm x}`-style font switches become `{\mathrm{x}}`, `\tag{n}` becomes `\qquad (n)` (Pandoc drops it or fails after a letter), and symbol names Pandoc 3.9 writes but Typst 0.15 removed (`dot.circle` etc. → Unicode characters, `sect` → defined in the preamble); MIME types map to fixed file extensions (Typst detects formats by extension). Documented limitations are in the README.
+Handled on purpose: `<img>` tags become Markdown images (alt, width); `<div>`/`<center>`/`<p>` wrapper tags are removed so their content survives; links to unknown labels become plain text (Typst would abort); long words in code/output get zero-width spaces; Windows CRLF from Pandoc is normalized; `text/markdown` and `text/latex` outputs (SymPy) go through the same Pandoc call and win over a PNG of the same formula; a single-formula LaTeX output is set as left-aligned display math; display math wider than the page is set as breakable inline math in display style and scaled only as far as its widest top-level part (fraction, matrix) requires; math: `{\rm x}`- and `\cal{X}`-style font switches become `\mathrm`/`\mathcal`, `\tag{n}` becomes `\qquad (n)` (Pandoc drops it or fails after a letter), and symbol names Pandoc 3.9 writes but Typst 0.15 removed (`dot.circle` etc. → Unicode characters, `sect` → defined in the preamble); MIME types map to fixed file extensions (Typst detects formats by extension). Documented limitations are in the README.
 
 Testing without installing anything permanently:
 
@@ -79,6 +79,7 @@ Get-ChildItem DIR\*.ipynb | ForEach-Object { uv run --no-project --with nbformat
 Open points:
 
 - Collect the user's findings from testing real notebooks and fix what fits the decision rule below.
+- Tested on the SymPy course `physik_mit_sympy_tutor_ws2526` (SymPy_Kurs, Woche_*; 33 notebooks, all convert). Notebooks with graphviz trees must be executed in the conda env `physik_mit_sympy_ss2026` (has `dot`); the SVG output then converts fine.
 - Only tested on Windows so far (Python 3.12); macOS and Linux untested; Python 3.9 only checked for dependency availability.
 - Unrelated, pre-existing: `test_clear_output` fails on Windows (it executes the `.sh` file directly, WinError 193). On this Windows checkout the four older scripts show a mode change 755 → 644 in the working tree; it was deliberately not committed.
 

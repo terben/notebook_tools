@@ -9,7 +9,8 @@ conversion works the same way on Linux, macOS and Windows and needs no network.
 Images in Markdown (![alt](src)) and HTML (<img src="...">) are included:
 attachments, data URIs and local files (relative to the notebook directory).
 Remote images become links. Other raw HTML in Markdown cells is dropped. Code
-outputs are rendered as images (PNG, JPEG, GIF, SVG) or plain text.
+outputs are rendered as Markdown or LaTeX (e.g. SymPy formulas), images (PNG,
+JPEG, GIF, SVG) or plain text.
 """
 import argparse
 import base64
@@ -43,7 +44,10 @@ HTML_ATTR = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))')
 LABEL = re.compile(r'^<([^<>\s]+)>$', re.MULTILINE)
 INTERNAL_LINK = re.compile(r'#link\(<([^<>\s]+)>\)')
 ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
-# Old TeX font switches such as {\rm crit}, which Pandoc's math parser rejects.
+SINGLE_FORMULA = re.compile(r'\s*\$(?!\$)([^$]*)\$\s*')
+# Old TeX font switches such as {\rm crit} or \cal{R}, which Pandoc's math
+# parser rejects.
+OLD_FONT_COMMAND = re.compile(r'\\(rm|bf|it|sf|tt|cal)\s*(?=\{)')
 OLD_FONT_SWITCH = re.compile(r'\{\\(rm|bf|it|sf|tt|cal)\b\s*([^{}]*)\}')
 # Pandoc drops \tag{...} (or fails on it), so equation numbers are written out.
 EQUATION_TAG = re.compile(r'\\tag\*?\{([^{}]*)\}')
@@ -71,6 +75,27 @@ PREAMBLE = '''#set page(paper: "a4", margin: 15mm)
 #let code(body) = block(width: 100%, fill: luma(247), stroke: 0.5pt + luma(215),
   inset: 6pt, radius: 2pt, body)
 #let output(body) = block(width: 100%, inset: (x: 6pt, y: 2pt), body)
+// Display math that is too wide is set as inline math in display style, which
+// Typst breaks at operators. It is scaled down only as far as needed to fit
+// its widest top-level part, which cannot break (a fraction or a matrix).
+#show math.equation.where(block: true): it => layout(size => {
+  if measure(it).width <= size.width { return it }
+  let inline(body) = math.equation(block: false, math.display(body))
+  let parts = if it.body.has("children") { it.body.children } else { (it.body,) }
+  let widest = calc.max(..parts.map(part => measure(inline(part)).width))
+  let factor = calc.min(1, size.width / widest)
+  scale(x: factor * 100%, y: factor * 100%, reflow: true,
+    block(width: size.width / factor, {
+      // line heights from the actual formula size, so tall lines do not overlap
+      set text(top-edge: "bounds", bottom-edge: "bounds")
+      set par(leading: 0.8em)
+      inline(it.body)
+    }))
+})
+#let richoutput(body) = output({
+  show math.equation.where(block: true): set align(start)
+  body
+})
 #let sect = symbol("∩", ("sq", "⊓"), ("big", "⋂"))
 '''
 
@@ -138,6 +163,7 @@ def prepare_markdown(source, attachments, images):
         return image_markdown(attrs.get('alt', ''), attrs['src'], attrs.get('width', ''))
 
     source = HTML_IMAGE.sub(replace_html, MD_IMAGE.sub(replace_md, source))
+    source = OLD_FONT_COMMAND.sub(r'\\math\1', source)
     source = OLD_FONT_SWITCH.sub(r'{\\math\1{\2}}', source)
     source = EQUATION_TAG.sub(r'\\qquad (\1)', source)
     return HTML_WRAPPER.sub('\n', source)
@@ -155,13 +181,28 @@ def typst_raw(text, language=None):
 
 
 def output_typst(out, images):
-    """Return Typst markup for one code cell output."""
+    """Return Typst markup for one code cell output.
+
+    Markdown and LaTeX outputs (e.g. SymPy formulas) are returned as a tuple
+    (Markdown text, Typst template) to be converted later by Pandoc. They take
+    precedence over images, because SymPy may add a PNG of the same formula.
+    """
     if out.output_type == 'stream':
         text = out.text
     elif out.output_type == 'error':
         text = ANSI_ESCAPE.sub('', '\n'.join(out.traceback))
     else:
         data = out.get('data', {})
+        for mime in ('text/markdown', 'text/latex'):
+            if mime in data:
+                text = data[mime]
+                if mime == 'text/latex':
+                    # A single formula ($\displaystyle ...$ from SymPy) or bare
+                    # LaTeX such as \begin{align} is set as display math.
+                    single = SINGLE_FORMULA.fullmatch(text)
+                    if single or '$' not in text:
+                        text = f'$$\n{single.group(1) if single else text}\n$$'
+                return (prepare_markdown(text, {}, images), '#richoutput[\n{}\n]\n')
         for mime in OUTPUT_IMAGES:
             if mime in data:
                 content = data[mime]
@@ -177,10 +218,19 @@ def notebook_to_typst(nb, images):
     language = (nb.metadata.get('language_info', {}).get('name')
                 or nb.metadata.get('kernelspec', {}).get('language') or 'python')
 
-    # One Pandoc call for all Markdown cells keeps the conversion fast.
-    markdown_cells = [prepare_markdown(cell.source, cell.get('attachments', {}), images)
-                      for cell in nb.cells if cell.cell_type == 'markdown']
-    converted = pypandoc.convert_text(f'\n\n{CELL_SEPARATOR}\n\n'.join(markdown_cells),
+    # Typst markup, or (Markdown text, Typst template) for Pandoc.
+    parts = []
+    for cell in nb.cells:
+        if cell.cell_type == 'markdown':
+            parts.append((prepare_markdown(cell.source, cell.get('attachments', {}), images), '{}'))
+        elif cell.cell_type == 'code':
+            count = cell.execution_count or ' '
+            parts.append(f'#prompt("In [{count}]:")\n#code({typst_raw(cell.source, language)})\n')
+            parts.extend(output_typst(out, images) for out in cell.outputs)
+
+    # One Pandoc call for all Markdown keeps the conversion fast.
+    markdown = [part[0] for part in parts if isinstance(part, tuple)]
+    converted = pypandoc.convert_text(f'\n\n{CELL_SEPARATOR}\n\n'.join(markdown),
                                       'typst', format='commonmark_x')
     converted = converted.replace('\r\n', '\n')
     converted = OLD_SYMBOL.sub(lambda m: OLD_SYMBOLS[m.group(0)], converted)
@@ -190,16 +240,9 @@ def notebook_to_typst(nb, images):
     converted = INTERNAL_LINK.sub(
         lambda m: m.group(0) if m.group(1) in labels else '#box', converted)
     converted = iter(converted.split(CELL_SEPARATOR))
-
-    parts = [PREAMBLE]
-    for cell in nb.cells:
-        if cell.cell_type == 'markdown':
-            parts.append(next(converted))
-        elif cell.cell_type == 'code':
-            count = cell.execution_count or ' '
-            parts.append(f'#prompt("In [{count}]:")\n#code({typst_raw(cell.source, language)})\n')
-            parts.extend(output_typst(out, images) for out in cell.outputs)
-    return '\n'.join(parts)
+    parts = [part[1].format(next(converted)) if isinstance(part, tuple) else part
+             for part in parts]
+    return '\n'.join([PREAMBLE] + parts)
 
 
 def main():

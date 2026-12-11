@@ -157,7 +157,13 @@ class NotebookToolsTest(unittest.TestCase):
         md.attachments = {'a.png': {'image/png': png64}}
         code = new_code_cell('print("a\\\\b")', execution_count=1, outputs=[
             new_output('stream', name='stdout', text='a\\b\n'),
-            new_output('display_data', {'image/svg+xml': SVG.decode(), 'text/plain': '<svg>'})])
+            new_output('display_data', {'image/svg+xml': SVG.decode(), 'text/plain': '<svg>'}),
+            # SymPy-like formula: the LaTeX is used, not the PNG
+            new_output('execute_result', {'text/latex': r'$\displaystyle \rho_{\rm c} \odot$',
+                                          'image/png': png64, 'text/plain': 'rho_c'},
+                       execution_count=1),
+            new_output('display_data', {'text/markdown': 'x = $\\frac{1}{2}$',
+                                        'text/plain': '<Markdown object>'})])
         nb_path = self.write_nb('lecture.ipynb', [md, code])
 
         result = run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '--keep-typst')
@@ -170,6 +176,11 @@ class NotebookToolsTest(unittest.TestCase):
         self.assertIn('#link("https://example.org/x.png")', typ)
         self.assertIn('missing image: nope.png', typ)
         self.assertIn('#prompt("In [1]:")', typ)
+        self.assertEqual(typ.count('#richoutput['), 2)
+        self.assertIn('upright(c)', typ)
+        self.assertIn('⊙', typ)
+        self.assertIn('x = $1 / 2$', typ)
+        self.assertNotIn('Markdown object', typ)
 
         run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '-o', self.dir / 'other.pdf')
         self.assertTrue((self.dir / 'other.pdf').is_file())
