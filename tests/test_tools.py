@@ -3,6 +3,7 @@
 Run from the repository root:  python3 -m unittest discover tests
 """
 import base64
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -140,6 +141,38 @@ class NotebookToolsTest(unittest.TestCase):
         after = nbformat.read(reembedded_path, as_version=4).cells[1]
         self.assertEqual(after.source, before.source)
         self.assertEqual(after.attachments, before.attachments)
+
+    def test_notebook_to_pdf(self):
+        if not all(importlib.util.find_spec(m) for m in ('typst', 'pypandoc')):
+            self.skipTest('typst or pypandoc not installed')
+        (self.dir / 'dot.png').write_bytes(PNG)
+        png64 = base64.b64encode(PNG).decode('ascii')
+        md = new_markdown_cell(
+            '# Title\n'
+            'Math $x^2$, see [below](#below) and [nowhere](#nowhere).\n\n'
+            '![file](dot.png)\n![attached](attachment:a.png)\n\n'
+            f'<div align="center"><img src="data:image/png;base64,{png64}" width="40"></div>\n\n'
+            '![remote](https://example.org/x.png)\n![missing](nope.png)\n\n'
+            '## Below\n')
+        md.attachments = {'a.png': {'image/png': png64}}
+        code = new_code_cell('print("a\\\\b")', execution_count=1, outputs=[
+            new_output('stream', name='stdout', text='a\\b\n'),
+            new_output('display_data', {'image/svg+xml': SVG.decode(), 'text/plain': '<svg>'})])
+        nb_path = self.write_nb('lecture.ipynb', [md, code])
+
+        result = run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '--keep-typst')
+        self.assertIn('nope.png', result.stderr)
+        self.assertTrue((self.dir / 'lecture.pdf').read_bytes().startswith(b'%PDF'))
+        typ = (self.dir / 'lecture.typ').read_text(encoding='utf-8')
+        self.assertEqual(typ.count('image("'), 4)  # file, attachment, <img>, SVG output
+        self.assertIn('#link(<below>)', typ)
+        self.assertNotIn('<nowhere>', typ)
+        self.assertIn('#link("https://example.org/x.png")', typ)
+        self.assertIn('missing image: nope.png', typ)
+        self.assertIn('#prompt("In [1]:")', typ)
+
+        run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '-o', self.dir / 'other.pdf')
+        self.assertTrue((self.dir / 'other.pdf').is_file())
 
 
 if __name__ == '__main__':

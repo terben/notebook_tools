@@ -72,6 +72,18 @@ Running the command a second time adds files with a numeric suffix
 
 Without `-o` (or `-r`), only the images are extracted.
 
+## 5. Create PDFs
+
+```sh
+python ./notebook_to_pdf.py examples/exercise.ipynb -o examples/generated/exercise.pdf
+python ./notebook_to_pdf.py examples/generated/exercise_student.ipynb
+```
+
+Generated: `examples/generated/exercise.pdf` (teacher version with solutions
+and outputs) and `examples/generated/exercise_student.pdf`. Both contain the
+Markdown and the HTML image; it does not matter whether the images are local
+files or embedded.
+
 ## Optional: Combining tools in a pipeline
 
 `create_student_notebook.py` and `embed_images.py` can read notebooks from stdin and write them to stdout. This allows them to be combined without creating intermediate files.

@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Convert a Jupyter notebook to PDF without LaTeX or a web browser.
+
+Markdown cells are translated by Pandoc (CommonMark with TeX math), code cells
+and outputs are written directly as Typst markup, and the Typst compiler
+produces the PDF. Both come as Python packages (pypandoc_binary, typst), so the
+conversion works the same way on Linux, macOS and Windows and needs no network.
+
+Images in Markdown (![alt](src)) and HTML (<img src="...">) are included:
+attachments, data URIs and local files (relative to the notebook directory).
+Remote images become links. Other raw HTML in Markdown cells is dropped. Code
+outputs are rendered as images (PNG, JPEG, GIF, SVG) or plain text.
+"""
+import argparse
+import base64
+import binascii
+import hashlib
+import mimetypes
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import nbformat
+
+try:
+    import pypandoc
+    import typst
+except ImportError:
+    sys.exit('error: notebook_to_pdf.py needs typst and pypandoc: pip install typst pypandoc_binary')
+
+# ![alt](src) or ![alt](<src with spaces> "title"); groups: prefix, src, suffix
+MD_IMAGE = re.compile(r'(!\[[^\]]*\]\(\s*)(<[^>\n]*>|[^\s)]+)((?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\))')
+HTML_IMAGE = re.compile(r'<img\b[^>]*>', re.IGNORECASE)
+# Block wrappers such as <div align="center"> would turn their whole content
+# into raw HTML, which Pandoc drops; removing the tags keeps the content.
+HTML_WRAPPER = re.compile(r'</?(?:div|center|p)\b[^>]*>', re.IGNORECASE)
+# Long runs without spaces get invisible break points, so they wrap at the margin.
+LONG_WORD = re.compile(r'(\S{60})(?=\S)')
+HTML_ATTR = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))')
+LABEL = re.compile(r'^<([^<>\s]+)>$', re.MULTILINE)
+INTERNAL_LINK = re.compile(r'#link\(<([^<>\s]+)>\)')
+ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+CELL_SEPARATOR = 'NOTEBOOKTOPDFCELLSEPARATOR'
+# Typst recognizes image formats by file extension.
+EXTENSIONS = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif',
+              'image/svg+xml': '.svg', 'image/webp': '.webp'}
+OUTPUT_IMAGES = ('image/png', 'image/jpeg', 'image/gif', 'image/svg+xml')
+
+# Typst set-up for a notebook-like look. Only fonts built into Typst are used,
+# so the PDF looks the same on every system.
+PREAMBLE = '''#set page(paper: "a4", margin: 15mm)
+#set text(font: "Libertinus Serif", size: 10.5pt)
+#show raw: set text(font: "DejaVu Sans Mono", size: 8.5pt)
+#show link: set text(fill: rgb("#1a5fb4"))
+#set image(fit: "contain")
+#let horizontalrule = line(length: 100%, stroke: 0.5pt + luma(180))
+#let prompt(label) = block(sticky: true, above: 1.2em, below: 0.4em,
+  text(size: 8pt, fill: rgb("#303f9f"), raw(label)))
+#let code(body) = block(width: 100%, fill: luma(247), stroke: 0.5pt + luma(215),
+  inset: 6pt, radius: 2pt, body)
+#let output(body) = block(width: 100%, inset: (x: 6pt, y: 2pt), body)
+'''
+
+
+class ImageStore:
+    """Write images to the Typst working directory and return their file names."""
+
+    def __init__(self, workdir, notebook_dir):
+        self.workdir, self.notebook_dir = workdir, notebook_dir
+
+    def add(self, data, suffix):
+        name = hashlib.sha1(data).hexdigest()[:16] + suffix.lower()
+        (self.workdir / name).write_bytes(data)
+        return name
+
+    def from_src(self, src, attachments):
+        """Return the file name for an image reference, 'remote' or None if missing."""
+        src = src.strip().removeprefix('<').removesuffix('>')
+        try:
+            if src.startswith('attachment:'):
+                mime, data = next(iter(attachments[unquote(src[11:])].items()))
+                return self.add(base64.b64decode(data), EXTENSIONS.get(mime, '.png'))
+            if src.startswith('data:'):
+                header, data = src[5:].split(',', 1)
+                return self.add(base64.b64decode(data), EXTENSIONS.get(header.split(';')[0], '.png'))
+        except (KeyError, StopIteration, ValueError, binascii.Error):
+            print(f'warning: invalid embedded image: {src[:60]}', file=sys.stderr)
+            return None
+        parsed = urlsplit(src)
+        if parsed.scheme or parsed.netloc:
+            return 'remote'
+        path = self.notebook_dir / unquote(parsed.path)
+        mime, _ = mimetypes.guess_type(path)
+        if not path.is_file() or not mime or not mime.startswith('image/'):
+            print(f'warning: image not found: {src}', file=sys.stderr)
+            return None
+        return self.add(path.read_bytes(), path.suffix)
+
+
+def prepare_markdown(source, attachments, images):
+    """Point image references to files in the working directory.
+
+    HTML <img> tags become Markdown images (keeping alt and width), because
+    raw HTML does not survive the conversion to Typst.
+    """
+    def image_markdown(alt, src, width=''):
+        name = images.from_src(src, attachments)
+        if name == 'remote':
+            return f'[{alt or src}]({src})'
+        if name is None:
+            return f'`missing image: {src}`'
+        if width.isdigit():
+            width += 'px'
+        return f'![{alt}]({name})' + (f'{{width={width}}}' if width else '')
+
+    def replace_md(match):
+        alt = match.group(1)[2:].split(']')[0]
+        return image_markdown(alt, match.group(2))
+
+    def replace_html(match):
+        attrs = {m.group(1).lower(): m.group(2) or m.group(3) or m.group(4) or ''
+                 for m in HTML_ATTR.finditer(match.group(0))}
+        if 'src' not in attrs:
+            return match.group(0)
+        return image_markdown(attrs.get('alt', ''), attrs['src'], attrs.get('width', ''))
+
+    source = HTML_IMAGE.sub(replace_html, MD_IMAGE.sub(replace_md, source))
+    return HTML_WRAPPER.sub('\n', source)
+
+
+def typst_string(text):
+    return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def typst_raw(text, language=None):
+    """Return a Typst raw block for code or text output."""
+    text = LONG_WORD.sub('\\1\u200b', text)
+    lang = f'lang: {typst_string(language)}, ' if language else ''
+    return f'raw(block: true, {lang}{typst_string(text)})'
+
+
+def output_typst(out, images):
+    """Return Typst markup for one code cell output."""
+    if out.output_type == 'stream':
+        text = out.text
+    elif out.output_type == 'error':
+        text = ANSI_ESCAPE.sub('', '\n'.join(out.traceback))
+    else:
+        data = out.get('data', {})
+        for mime in OUTPUT_IMAGES:
+            if mime in data:
+                content = data[mime]
+                raw = content.encode() if mime == 'image/svg+xml' else base64.b64decode(content)
+                return f'#output(image({typst_string(images.add(raw, EXTENSIONS[mime]))}))\n'
+        text = ANSI_ESCAPE.sub('', data.get('text/plain', ''))
+    text = text.rstrip('\n')
+    return f'#output({typst_raw(text)})\n' if text else ''
+
+
+def notebook_to_typst(nb, images):
+    """Return the Typst document for nb; images are written via images."""
+    language = (nb.metadata.get('language_info', {}).get('name')
+                or nb.metadata.get('kernelspec', {}).get('language') or 'python')
+
+    # One Pandoc call for all Markdown cells keeps the conversion fast.
+    markdown_cells = [prepare_markdown(cell.source, cell.get('attachments', {}), images)
+                      for cell in nb.cells if cell.cell_type == 'markdown']
+    converted = pypandoc.convert_text(f'\n\n{CELL_SEPARATOR}\n\n'.join(markdown_cells),
+                                      'typst', format='commonmark_x')
+    converted = converted.replace('\r\n', '\n')
+    # Typst refuses links to unknown labels (e.g. anchors of dropped HTML):
+    # keep their text only.
+    labels = set(LABEL.findall(converted))
+    converted = INTERNAL_LINK.sub(
+        lambda m: m.group(0) if m.group(1) in labels else '#box', converted)
+    converted = iter(converted.split(CELL_SEPARATOR))
+
+    parts = [PREAMBLE]
+    for cell in nb.cells:
+        if cell.cell_type == 'markdown':
+            parts.append(next(converted))
+        elif cell.cell_type == 'code':
+            count = cell.execution_count or ' '
+            parts.append(f'#prompt("In [{count}]:")\n#code({typst_raw(cell.source, language)})\n')
+            parts.extend(output_typst(out, images) for out in cell.outputs)
+    return '\n'.join(parts)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('notebook', help='input notebook')
+    parser.add_argument('-o', '--output', help='output PDF (default: NOTEBOOK.pdf)')
+    parser.add_argument('--keep-typst', action='store_true',
+                        help='also write the generated Typst source next to the PDF (for debugging)')
+    args = parser.parse_args()
+
+    notebook = Path(args.notebook)
+    output = Path(args.output) if args.output else notebook.with_suffix('.pdf')
+    if not notebook.is_file():
+        parser.error(f'notebook not found: {notebook}')
+    nb = nbformat.read(notebook, as_version=4)
+
+    workdir = Path(tempfile.mkdtemp(prefix='notebook_to_pdf_'))
+    try:
+        source = workdir / 'notebook.typ'
+        source.write_text(notebook_to_typst(nb, ImageStore(workdir, notebook.parent)),
+                          encoding='utf-8')
+        if args.keep_typst:
+            shutil.copy(source, output.with_suffix('.typ'))
+        try:
+            typst.compile(str(source), output=str(output), root=str(workdir),
+                          ignore_system_fonts=True)
+        except typst.TypstError as error:
+            sys.exit(f'error: Typst failed for {notebook}: {error}')
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    print(f'wrote {output}', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

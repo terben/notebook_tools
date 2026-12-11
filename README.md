@@ -7,14 +7,15 @@ When preparing Jupyter notebooks for teaching, I often need to create student-fa
 - **Remove cell outputs** before distributing notebooks, so students receive clean notebooks without results from previous executions.
 - **Remove solutions** from exercise notebooks while keeping them in the original notebooks used to prepare the course.
 - **Embed images directly into notebooks** so students can open them without having to manage additional image files.
+- **Create PDF versions** of notebooks reliably on any operating system, without LaTeX or a web browser.
 
-I originally wrote a few small scripts to automate these recurring tasks. Over time, they evolved into a collection of four command-line utilities.
+I originally wrote a few small scripts to automate these recurring tasks. Over time, they evolved into a collection of small command-line utilities.
 
 The tools are intentionally simple, independent, and designed to be combined in different workflows.
 
 ## The Tools
 
-The collection currently consists of four small command-line utilities:
+The collection currently consists of five small command-line utilities:
 
 | Tool | Purpose |
 | --- | --- |
@@ -22,6 +23,7 @@ The collection currently consists of four small command-line utilities:
 | `create_student_notebook.py` | Remove solution cells from an exercise notebook |
 | `embed_images.py` | Embed local images referenced in Markdown cells |
 | `extract_images.py` | Extract embedded images to files, optionally restoring local image links |
+| `notebook_to_pdf.py` | Convert a notebook to PDF (Typst and Pandoc, no LaTeX or browser) |
 
 Each tool is a standalone script with no dependencies on the other tools. You can use them individually, combine them in shell pipelines, or adapt them to your own teaching workflow.
 
@@ -30,9 +32,12 @@ Each tool is a standalone script with no dependencies on the other tools. You ca
 - Python 3.9 or later
 - [`nbformat`](https://pypi.org/project/nbformat/) for the Python tools
 - `jupyter nbconvert` and Bash for `clear_output_notebook.sh`
+- [`typst`](https://pypi.org/project/typst/) and [`pypandoc_binary`](https://pypi.org/project/pypandoc-binary/) for `notebook_to_pdf.py`; both are
+  wheels with the Typst compiler and Pandoc included, so no system-wide
+  installation is needed
 
 ```sh
-pip install nbformat nbconvert
+pip install nbformat nbconvert typst pypandoc_binary
 ```
 
 ## Installation
@@ -46,7 +51,7 @@ export PATH="$PWD/notebook_tools:$PATH"
 
 ## Quick reference
 
-All four tools take a Jupyter notebook as their first argument. Use `-h` or `--help` for the full command-line options.
+All tools take a Jupyter notebook as their first argument. Use `-h` or `--help` for the full command-line options.
 
 | Tool | Example |
 | --- | --- |
@@ -54,6 +59,7 @@ All four tools take a Jupyter notebook as their first argument. Use `-h` or `--h
 | `create_student_notebook.py` | `create_student_notebook.py exercise.ipynb` |
 | `embed_images.py` | `embed_images.py lecture.ipynb` |
 | `extract_images.py` | `extract_images.py lecture_embedded.ipynb -r` |
+| `notebook_to_pdf.py` | `notebook_to_pdf.py lecture.ipynb` |
 
 Some important conventions:
 
@@ -61,7 +67,8 @@ Some important conventions:
 - `create_student_notebook.py` removes cells starting with `## SOLUTION` or `!! SOLUTION`.
 - `embed_images.py` converts local Markdown images into notebook attachments and HTML images into data URIs. Image paths are resolved relative to the input notebook.
 - `extract_images.py` writes embedded images to files. With `-r` or `-o`, it also creates a notebook with local image links.
-- For the Python tools, `-o` specifies the output notebook. Input notebooks are not modified by default.
+- `notebook_to_pdf.py` writes `NOTEBOOK.pdf` next to the notebook unless `-o` is given. It works offline and uses only fonts built into Typst, so the PDF looks the same on every system.
+- For the notebook-producing Python tools, `-o` specifies the output notebook. Input notebooks are not modified by default.
 - `create_student_notebook.py` and `embed_images.py` support `-` for stdin/stdout, making shell pipelines possible.
 
 Status messages and warnings are written to stderr.
@@ -78,6 +85,19 @@ Its step-by-step guide demonstrates how to:
 4. Extract embedded images and restore local image links.
 
 All generated files are kept separate from the original example notebook.
+
+## Converting many notebooks to PDF
+
+`notebook_to_pdf.py` converts one notebook per call and exits with a non-zero
+status on failure, so batches are simple shell loops:
+
+```sh
+for nb in lectures/*.ipynb; do python notebook_to_pdf.py "$nb" || echo "failed: $nb"; done
+```
+
+```powershell
+Get-ChildItem lectures\*.ipynb | ForEach-Object { python notebook_to_pdf.py $_.FullName }
+```
 
 
 ## Limitations
@@ -100,6 +120,20 @@ All generated files are kept separate from the original example notebook.
   `nbformat`.
 - `create_student_notebook.py` only removes whole cells; it does not parse
   partial solutions inside cells.
+- `notebook_to_pdf.py` produces a notebook-like layout, not a pixel-identical
+  copy of Jupyter's view:
+  - Raw HTML in Markdown cells is dropped, except `<img>` tags (with `alt` and
+    `width`) and the content of `<div>`, `<center>` and `<p>` wrappers. HTML
+    tables, colours and other styling are lost.
+  - Remote images become links; missing local images become a short note
+    (with a warning on stderr).
+  - Code outputs are shown as images (PNG, JPEG, GIF, SVG) or plain text;
+    HTML outputs such as pandas tables appear in their text form, and
+    LaTeX, Markdown, JavaScript and widget outputs are not rendered.
+  - Math is translated from LaTeX to Typst by Pandoc; unusual macros may not
+    be supported.
+  - Very long words in code and outputs get invisible break points, which
+    also end up in text copied from the PDF.
 
 ## Tests
 
