@@ -43,6 +43,15 @@ HTML_ATTR = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))')
 LABEL = re.compile(r'^<([^<>\s]+)>$', re.MULTILINE)
 INTERNAL_LINK = re.compile(r'#link\(<([^<>\s]+)>\)')
 ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+# Old TeX font switches such as {\rm crit}, which Pandoc's math parser rejects.
+OLD_FONT_SWITCH = re.compile(r'\{\\(rm|bf|it|sf|tt|cal)\b\s*([^{}]*)\}')
+# Pandoc drops \tag{...} (or fails on it), so equation numbers are written out.
+EQUATION_TAG = re.compile(r'\\tag\*?\{([^{}]*)\}')
+# Math symbol names Pandoc writes but recent Typst versions no longer know;
+# the characters themselves work with every Typst version.
+OLD_SYMBOLS = {'dot.circle.big': '⨀', 'times.circle.big': '⨂', 'dot.circle': '⊙',
+               'minus.circle': '⊖', 'times.circle': '⊗', 'dash.circle': '⊝'}
+OLD_SYMBOL = re.compile(r'(?<![A-Za-z.])(?:' + '|'.join(map(re.escape, OLD_SYMBOLS)) + r')(?![A-Za-z])')
 CELL_SEPARATOR = 'NOTEBOOKTOPDFCELLSEPARATOR'
 # Typst recognizes image formats by file extension.
 EXTENSIONS = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif',
@@ -62,6 +71,7 @@ PREAMBLE = '''#set page(paper: "a4", margin: 15mm)
 #let code(body) = block(width: 100%, fill: luma(247), stroke: 0.5pt + luma(215),
   inset: 6pt, radius: 2pt, body)
 #let output(body) = block(width: 100%, inset: (x: 6pt, y: 2pt), body)
+#let sect = symbol("∩", ("sq", "⊓"), ("big", "⋂"))
 '''
 
 
@@ -128,6 +138,8 @@ def prepare_markdown(source, attachments, images):
         return image_markdown(attrs.get('alt', ''), attrs['src'], attrs.get('width', ''))
 
     source = HTML_IMAGE.sub(replace_html, MD_IMAGE.sub(replace_md, source))
+    source = OLD_FONT_SWITCH.sub(r'{\\math\1{\2}}', source)
+    source = EQUATION_TAG.sub(r'\\qquad (\1)', source)
     return HTML_WRAPPER.sub('\n', source)
 
 
@@ -171,6 +183,7 @@ def notebook_to_typst(nb, images):
     converted = pypandoc.convert_text(f'\n\n{CELL_SEPARATOR}\n\n'.join(markdown_cells),
                                       'typst', format='commonmark_x')
     converted = converted.replace('\r\n', '\n')
+    converted = OLD_SYMBOL.sub(lambda m: OLD_SYMBOLS[m.group(0)], converted)
     # Typst refuses links to unknown labels (e.g. anchors of dropped HTML):
     # keep their text only.
     labels = set(LABEL.findall(converted))

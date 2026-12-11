@@ -131,7 +131,10 @@ Get-ChildItem lectures\*.ipynb | ForEach-Object { python notebook_to_pdf.py $_.F
     HTML outputs such as pandas tables appear in their text form, and
     LaTeX, Markdown, JavaScript and widget outputs are not rendered.
   - Math is translated from LaTeX to Typst by Pandoc; unusual macros may not
-    be supported.
+    be supported (Pandoc then warns, and the formula appears as TeX source).
+    Old font switches such as `{\rm crit}` are converted to `\mathrm{crit}`;
+    equation numbers from `\tag{n}` follow the formula instead of being
+    aligned at the right margin.
   - Very long words in code and outputs get invisible break points, which
     also end up in text copied from the PDF.
 
