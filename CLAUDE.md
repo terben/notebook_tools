@@ -46,7 +46,7 @@ Preserve these intended behaviors unless a change is explicitly requested. In pa
 
 ## Current work: `notebook_to_pdf.py` (branch `pdf_tool`)
 
-Status as of 2026-12-11: committed on branch `pdf_tool` (last commit `a55453d`); not merged, not pushed. Being tested with real teaching notebooks; the user's findings are fixed one by one (see "Testing history" and "Open points" below).
+Status as of 2026-12-12: work on branch `pdf_tool` (pushed to `origin` up to `1f4b303`; see `git status`/`git log` for later changes); not merged. Pushing from this Windows machine needs `GIT_SSH_COMMAND=C:/Windows/System32/OpenSSH/ssh.exe` (Git Bash's ssh has no access to the GitHub key). Being tested with real teaching notebooks; the user's findings are fixed one by one (see "Testing history" and "Open points" below).
 
 Background and agreed architecture (do not reopen without a new reason):
 
@@ -62,13 +62,15 @@ Handled on purpose (documented limitations are in the README):
 - Links to unknown labels become plain text (Typst would abort); long words in code/output get zero-width spaces; Windows CRLF from Pandoc is normalized; MIME types map to fixed file extensions (Typst detects formats by extension).
 - Outputs: preference `text/markdown`, `text/latex`, images (PNG, JPEG, GIF, SVG), `text/plain`. Markdown and LaTeX outputs (SymPy) go through the same single Pandoc call as the Markdown cells (parts are collected as `(markdown, template)` tuples in `notebook_to_typst`) and win over a PNG of the same formula. A LaTeX output that is one formula (`$\displaystyle ...$`) or bare LaTeX is set as display math, left-aligned via `#richoutput`.
 - Wide display math (Typst show rule in `PREAMBLE`): if wider than the page, it is set as inline math in display style, which Typst breaks at operators (also inside large parentheses); it is scaled down only as far as its widest top-level part (a fraction or matrix, which cannot break) requires; `top-edge/bottom-edge: "bounds"` prevents overlapping tall lines. Typst cannot measure overflow of a broken paragraph, hence the top-level-part heuristic.
-- TeX math fixes before Pandoc (`prepare_markdown`): `{\rm x}` and `\cal{X}`-style font switches (rm, bf, it, sf, tt, cal) become `\mathrm` etc.; `\tag{n}` becomes `\qquad (n)` (Pandoc drops it, or fails after a letter). After Pandoc: symbol names Pandoc 3.9 writes but Typst 0.15 removed (`dot.circle`, `times.circle`, ... → Unicode characters; `sect` for `\cap` → defined as a symbol in the preamble so prose like "sect. 3" is untouched).
+- TeX math fixes before Pandoc (`prepare_math`, for MathJax-accepted TeX that texmath rejects): `{\rm x}` and `\cal{X}`-style font switches (rm, bf, it, sf, tt, cal) become `\mathrm` etc.; `\label{...}` is removed; `\tag{n}` becomes `\qquad (n)` (Pandoc drops it, or fails after a letter); `vmatrix`/`Vmatrix` become `\left|`/`\left\|` around `matrix` (Pandoc writes an invalid Typst `delim: "||"` for both); line breaks `\\` in `$$...$$` outside any environment are wrapped in `aligned` (if `&` at top level) or `gathered`; a `\\` right before `\end{...}` is removed (it would add an empty row).
+- An unreadable notebook (e.g. not JSON) gives `error: cannot read notebook ...` and exit status 1 instead of a traceback. After Pandoc: symbol names Pandoc 3.9 writes but Typst 0.15 removed (`dot.circle`, `times.circle`, ... → Unicode characters; `sect` for `\cap` → defined as a symbol in the preamble so prose like "sect. 3" is untouched).
 - Not handled (rare): `\atop` and other macros texmath does not know stay as TeX source with a Pandoc warning.
 
 Testing history (all on Windows, Python 3.12, Pandoc 3.9, Typst 0.15.2):
 
 - `Cosmological_Simulations_III_tutor.ipynb` (astronomy lecture, many `{\rm ...}`, `\odot`, `\tag`): converts cleanly after the math fixes.
 - SymPy course (33 notebooks, executed with nbclient in a uv environment with sympy, numpy, scipy, matplotlib, sympy_plot_backends, ipywidgets, graphviz, nbclient, ipykernel): all convert; this led to the Markdown/LaTeX output rendering and the wide-formula handling. Notebooks that draw expression trees with `graphviz` need the `dot` program (not in the pip package); executed in the user's conda env `physik_mit_sympy_ss2026` (which has `dot`), their SVG outputs convert fine. The course folder has been removed from this checkout again.
+- 46 student submissions of one astronomy project (catalogue crossmatching; saved without outputs; folder `notebook_test`, not part of the repository): all convert after the fixes above, except a damaged file (Python code saved as `.ipynb`, clear error message) and one formula with mismatched `\begin{pmatrix}...\end{bmatrix}` (invalid TeX, stays as TeX source). Seen but left as is: `||e||` written with plain bars is set with small gaps between the bars.
 - Visual checks are done by rendering the Typst source to PNG pages (`typst.compile(..., format="png", output="page{p}.png")`) with `notebook_to_typst` and `ImageStore` writing into a persistent directory.
 
 Testing without installing anything permanently:

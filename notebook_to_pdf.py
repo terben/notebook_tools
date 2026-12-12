@@ -49,8 +49,16 @@ SINGLE_FORMULA = re.compile(r'\s*\$(?!\$)([^$]*)\$\s*')
 # parser rejects.
 OLD_FONT_COMMAND = re.compile(r'\\(rm|bf|it|sf|tt|cal)\s*(?=\{)')
 OLD_FONT_SWITCH = re.compile(r'\{\\(rm|bf|it|sf|tt|cal)\b\s*([^{}]*)\}')
-# Pandoc drops \tag{...} (or fails on it), so equation numbers are written out.
+# Pandoc drops \tag{...} (or fails on it), so equation numbers are written out;
+# \label{...} has no use in the PDF and makes Pandoc fail next to a tag.
 EQUATION_TAG = re.compile(r'\\tag\*?\{([^{}]*)\}')
+EQUATION_LABEL = re.compile(r'\\label\{[^{}]*\}')
+# Pandoc writes an invalid Typst delimiter for vmatrix and Vmatrix.
+BAR_MATRIX = re.compile(r'\\(begin|end)\{([vV])matrix\}')
+# A line break \\ just before \end{...} would add an empty row.
+TRAILING_BREAK = re.compile(r'\\\\\s*(?=\\end\{)')
+DISPLAY_MATH = re.compile(r'\$\$(.+?)\$\$', re.DOTALL)
+INNERMOST_ENVIRONMENT = re.compile(r'\\begin\{([^{}]*)\}(?:(?!\\begin\{).)*?\\end\{\1\}', re.DOTALL)
 # Math symbol names Pandoc writes but recent Typst versions no longer know;
 # the characters themselves work with every Typst version.
 OLD_SYMBOLS = {'dot.circle.big': '⨀', 'times.circle.big': '⨂', 'dot.circle': '⊙',
@@ -135,8 +143,40 @@ class ImageStore:
         return self.add(path.read_bytes(), path.suffix)
 
 
+def wrap_line_breaks(match):
+    """Wrap display math with line breaks \\\\ outside any environment, which
+    MathJax accepts but Pandoc does not, in aligned (with &) or gathered."""
+    math = top_level = match.group(1)
+    while True:
+        stripped = INNERMOST_ENVIRONMENT.sub('', top_level)
+        if stripped == top_level:
+            break
+        top_level = stripped
+    if '\\\\' not in top_level:
+        return match.group(0)
+    environment = 'aligned' if '&' in top_level else 'gathered'
+    return f'$$\\begin{{{environment}}}{math}\\end{{{environment}}}$$'
+
+
+def prepare_math(source):
+    """Rewrite TeX math that MathJax accepts but Pandoc rejects or drops."""
+    source = OLD_FONT_COMMAND.sub(r'\\math\1', source)
+    source = OLD_FONT_SWITCH.sub(r'{\\math\1{\2}}', source)
+    source = EQUATION_LABEL.sub('', source)
+    source = EQUATION_TAG.sub(r'\\qquad (\1)', source)
+    def bar_matrix(match):
+        bar = '|' if match.group(2) == 'v' else r'\|'
+        if match.group(1) == 'begin':
+            return rf'\left{bar}\begin{{matrix}}'
+        return rf'\end{{matrix}}\right{bar}'
+
+    source = BAR_MATRIX.sub(bar_matrix, source)
+    source = DISPLAY_MATH.sub(wrap_line_breaks, source)
+    return TRAILING_BREAK.sub('', source)
+
+
 def prepare_markdown(source, attachments, images):
-    """Point image references to files in the working directory.
+    """Point image references to files in the working directory and fix math.
 
     HTML <img> tags become Markdown images (keeping alt and width), because
     raw HTML does not survive the conversion to Typst.
@@ -163,10 +203,7 @@ def prepare_markdown(source, attachments, images):
         return image_markdown(attrs.get('alt', ''), attrs['src'], attrs.get('width', ''))
 
     source = HTML_IMAGE.sub(replace_html, MD_IMAGE.sub(replace_md, source))
-    source = OLD_FONT_COMMAND.sub(r'\\math\1', source)
-    source = OLD_FONT_SWITCH.sub(r'{\\math\1{\2}}', source)
-    source = EQUATION_TAG.sub(r'\\qquad (\1)', source)
-    return HTML_WRAPPER.sub('\n', source)
+    return HTML_WRAPPER.sub('\n', prepare_math(source))
 
 
 def typst_string(text):
@@ -258,7 +295,10 @@ def main():
     output = Path(args.output) if args.output else notebook.with_suffix('.pdf')
     if not notebook.is_file():
         parser.error(f'notebook not found: {notebook}')
-    nb = nbformat.read(notebook, as_version=4)
+    try:
+        nb = nbformat.read(notebook, as_version=4)
+    except Exception as error:  # e.g. not JSON (a damaged file)
+        sys.exit(f'error: cannot read notebook {notebook}: {str(error)[:200]}')
 
     workdir = Path(tempfile.mkdtemp(prefix='notebook_to_pdf_'))
     try:

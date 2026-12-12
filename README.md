@@ -137,10 +137,13 @@ Get-ChildItem lectures\*.ipynb | ForEach-Object { python notebook_to_pdf.py $_.F
     matrices) are scaled down to fit, which can make them small.
   - Math is translated from LaTeX to Typst by Pandoc; unusual macros may not
     be supported (Pandoc then warns, and the formula appears as TeX source).
-    Old font switches such as `{\rm crit}` or `\cal{R}` are converted to
-    `\mathrm{crit}` or `\mathcal{R}`;
-    equation numbers from `\tag{n}` follow the formula instead of being
-    aligned at the right margin.
+    Some TeX that Jupyter's MathJax accepts is rewritten first: old font
+    switches such as `{\rm crit}` or `\cal{R}` become `\mathrm{crit}` or
+    `\mathcal{R}`; line breaks `\\` in display math outside an environment
+    are wrapped in `aligned` (if the formula contains `&`) or `gathered`;
+    `vmatrix`/`Vmatrix` become a `matrix` between `|` or `\|`; `\label{...}`
+    is removed. Equation numbers from `\tag{n}` follow the formula instead of
+    being aligned at the right margin.
   - Very long words in code and outputs get invisible break points, which
     also end up in text copied from the PDF.
 

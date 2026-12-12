@@ -153,7 +153,11 @@ class NotebookToolsTest(unittest.TestCase):
             '![file](dot.png)\n![attached](attachment:a.png)\n\n'
             f'<div align="center"><img src="data:image/png;base64,{png64}" width="40"></div>\n\n'
             '![remote](https://example.org/x.png)\n![missing](nope.png)\n\n'
-            '## Below\n')
+            '## Below\n\n'
+            # MathJax-only TeX: line breaks outside an environment, vmatrix,
+            # a trailing \\ and \label
+            '$$\\det A = \\begin{vmatrix} a & b \\\\ c & d \\\\ \\end{vmatrix} \\\\ = ad - bc'
+            ' \\label{eq:det}$$\n')
         md.attachments = {'a.png': {'image/png': png64}}
         code = new_code_cell('print("a\\\\b")', execution_count=1, outputs=[
             new_output('stream', name='stdout', text='a\\b\n'),
@@ -181,6 +185,9 @@ class NotebookToolsTest(unittest.TestCase):
         self.assertIn('⊙', typ)
         self.assertIn('x = $1 / 2$', typ)
         self.assertNotIn('Markdown object', typ)
+        self.assertIn('mat(delim: "|", a, b; c, d)', typ)
+        self.assertIn('\\\n= a d - b c', typ)
+        self.assertNotIn('eq:det', typ)
 
         run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '-o', self.dir / 'other.pdf')
         self.assertTrue((self.dir / 'other.pdf').is_file())
