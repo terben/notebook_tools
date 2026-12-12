@@ -99,7 +99,8 @@ All generated files are kept separate from the original example notebook.
 ## Converting many notebooks to PDF
 
 `notebook_to_pdf.py` converts one notebook per call and exits with a non-zero
-status on failure, so batches are simple shell loops:
+status only if no PDF could be written (e.g. a damaged notebook file), so
+batches are simple shell loops:
 
 ```sh
 for nb in lectures/*.ipynb; do python notebook_to_pdf.py "$nb" || echo "failed: $nb"; done
@@ -108,6 +109,11 @@ for nb in lectures/*.ipynb; do python notebook_to_pdf.py "$nb" || echo "failed: 
 ```powershell
 Get-ChildItem lectures\*.ipynb | ForEach-Object { python notebook_to_pdf.py $_.FullName }
 ```
+
+Problems that still allow a PDF are reported as `warning: ...` lines on
+stderr: missing images, and cells that Typst cannot typeset (these appear in
+the PDF as a red note with the error and the cell source). To find them in a
+batch, collect stderr, e.g. `... 2>> pdf_warnings.txt`.
 
 
 ## Limitations
@@ -139,6 +145,11 @@ Get-ChildItem lectures\*.ipynb | ForEach-Object { python notebook_to_pdf.py $_.F
     defined in raw HTML (`<a id="...">`) become plain text.
   - Remote images become links; missing local images become a short note
     (with a warning on stderr).
+  - A cell that Typst cannot typeset (e.g. a damaged image, or Pandoc output
+    that the installed Typst version rejects) is replaced by a red note with
+    the error and the cell source as plain text (with a warning on stderr).
+    Finding such cells compiles each part of the notebook separately, which
+    takes a few seconds for large notebooks.
   - Code outputs are shown as Markdown or LaTeX (e.g. SymPy formulas, set
     like math in Markdown cells and preferred over a PNG of the same formula),
     images (PNG, JPEG, GIF, SVG) or plain text; HTML outputs such as pandas

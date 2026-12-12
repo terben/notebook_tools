@@ -200,7 +200,26 @@ class NotebookToolsTest(unittest.TestCase):
         result = run(sys.executable, ROOT / 'notebook_to_pdf.py',
                      ROOT / 'tests' / 'notebook_to_pdf_cases.ipynb', '-o', self.dir / 'cases.pdf')
         self.assertNotIn('WARNING', result.stderr)
+        self.assertNotIn('could not be typeset', result.stderr)
         self.assertTrue((self.dir / 'cases.pdf').is_file())
+
+    def test_notebook_to_pdf_typst_errors(self):
+        """Parts that Typst rejects are replaced by a note; a PDF is still written."""
+        if not all(importlib.util.find_spec(m) for m in ('typst', 'pypandoc')):
+            self.skipTest('typst or pypandoc not installed')
+        broken_png = base64.b64encode(b'not a png').decode('ascii')
+        nb_path = self.write_nb('broken.ipynb', [
+            new_markdown_cell('# Top\nSee [below](#Below).'),
+            new_markdown_cell('## Below\nRaw Typst that fails: `#nonexistent()`{=typst}'),
+            new_code_cell('plot()', execution_count=1, outputs=[
+                new_output('display_data', {'image/png': broken_png, 'text/plain': '<Figure>'}),
+                new_output('stream', name='stdout', text='still here\n')])])
+
+        result = run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path)
+        self.assertIn('warning: cell 2 could not be typeset: unknown variable', result.stderr)
+        self.assertIn('warning: cell 3 could not be typeset: failed to decode image', result.stderr)
+        self.assertNotIn('cell 1 ', result.stderr)  # the link to the replaced cell still works
+        self.assertTrue((self.dir / 'broken.pdf').read_bytes().startswith(b'%PDF'))
 
 
 if __name__ == '__main__':

@@ -10,7 +10,9 @@ Images in Markdown (![alt](src)) and HTML (<img src="...">) are included:
 attachments, data URIs and local files (relative to the notebook directory).
 Remote images become links. Other raw HTML in Markdown cells is dropped. Code
 outputs are rendered as Markdown or LaTeX (e.g. SymPy formulas), images (PNG,
-JPEG, GIF, SVG) or plain text.
+JPEG, GIF, SVG) or plain text. Cells that Typst cannot typeset are replaced
+by a note with the error and their source, with a warning on stderr; the
+PDF is still written.
 """
 import argparse
 import base64
@@ -252,22 +254,25 @@ def output_typst(out, images):
 
 
 def notebook_to_typst(nb, images):
-    """Return the Typst document for nb; images are written via images."""
+    """Return the Typst parts of nb as (cell number, Typst markup, source text
+    to show if the part fails); images are written via images."""
     language = (nb.metadata.get('language_info', {}).get('name')
                 or nb.metadata.get('kernelspec', {}).get('language') or 'python')
 
-    # Typst markup, or (Markdown text, Typst template) for Pandoc.
+    # The markup is Typst, or (Markdown text, Typst template) for Pandoc.
     parts = []
-    for cell in nb.cells:
+    for number, cell in enumerate(nb.cells, 1):
         if cell.cell_type == 'markdown':
-            parts.append((prepare_markdown(cell.source, cell.get('attachments', {}), images), '{}'))
+            markdown = prepare_markdown(cell.source, cell.get('attachments', {}), images)
+            parts.append((number, (markdown, '{}'), cell.source))
         elif cell.cell_type == 'code':
             count = cell.execution_count or ' '
-            parts.append(f'#prompt("In [{count}]:")\n#code({typst_raw(cell.source, language)})\n')
-            parts.extend(output_typst(out, images) for out in cell.outputs)
+            parts.append((number, f'#prompt("In [{count}]:")\n#code({typst_raw(cell.source, language)})\n',
+                          cell.source))
+            parts.extend((number, output_typst(out, images), '') for out in cell.outputs)
 
     # One Pandoc call for all Markdown keeps the conversion fast.
-    markdown = [part[0] for part in parts if isinstance(part, tuple)]
+    markdown = [markup[0] for _, markup, _ in parts if isinstance(markup, tuple)]
     converted = pypandoc.convert_text(f'\n\n{CELL_SEPARATOR}\n\n'.join(markdown),
                                       'typst', format='commonmark_x')
     converted = converted.replace('\r\n', '\n')
@@ -285,9 +290,46 @@ def notebook_to_typst(nb, images):
         lambda m: f'#link(<{labels[reduced(m.group(1))]}>)' if reduced(m.group(1)) in labels
         else '#box', converted)
     converted = iter(converted.split(CELL_SEPARATOR))
-    parts = [part[1].format(next(converted)) if isinstance(part, tuple) else part
-             for part in parts]
-    return '\n'.join([PREAMBLE] + parts)
+    return [(number, markup[1].format(next(converted)) if isinstance(markup, tuple) else markup, text)
+            for number, markup, text in parts]
+
+
+def compile_pdf(parts, source, output, workdir):
+    """Compile the parts from notebook_to_typst to the PDF output.
+
+    If Typst fails, each part is compiled on its own (Typst errors have no
+    position) and failing parts are replaced by a note with the error and
+    their source as plain text, so that a PDF is still written. Returns
+    warnings for the replaced parts; raises TypstError if it still fails.
+    """
+    def compile_typst(markup, output=None):
+        source.write_text(PREAMBLE + markup, encoding='utf-8')
+        return typst.compile(str(source), output=str(output) if output else None,
+                             root=str(workdir), ignore_system_fonts=True)
+
+    try:
+        compile_typst('\n'.join(markup for _, markup, _ in parts), output)
+        return []
+    except typst.TypstError:
+        pass
+    # Labels of other parts, so that links to them work in a part on its own.
+    labels = set(LABEL.findall('\n'.join(markup for _, markup, _ in parts)))
+    warnings = []
+    for i, (number, markup, text) in enumerate(parts):
+        own_labels = set(LABEL.findall(markup))
+        try:
+            compile_typst(markup + ''.join(f'\n#metadata(none) <{label}>' for label in labels - own_labels))
+        except typst.TypstError as error:
+            message = f'cell {number} could not be typeset: {str(error)[:200]}'
+            warnings.append(message)
+            note = f'#text(fill: red, {typst_string(message[0].upper() + message[1:])})'
+            if text:
+                note += f'\n#{typst_raw(text)}'
+            # keep the labels, so that links to this cell still work
+            parts[i] = (number, f'#block(width: 100%, stroke: 0.5pt + red, inset: 6pt)[{note}]\n'
+                        + ''.join(f'#metadata(none) <{label}>\n' for label in own_labels), text)
+    compile_typst('\n'.join(markup for _, markup, _ in parts), output)
+    return warnings
 
 
 def main():
@@ -310,14 +352,13 @@ def main():
 
     workdir = Path(tempfile.mkdtemp(prefix='notebook_to_pdf_'))
     try:
-        source = workdir / 'notebook.typ'
-        source.write_text(notebook_to_typst(nb, ImageStore(workdir, notebook.parent)),
-                          encoding='utf-8')
-        if args.keep_typst:
-            shutil.copy(source, output.with_suffix('.typ'))
+        parts = notebook_to_typst(nb, ImageStore(workdir, notebook.parent))
+        if args.keep_typst:  # the complete document, even if parts fail later
+            output.with_suffix('.typ').write_text(
+                PREAMBLE + '\n'.join(markup for _, markup, _ in parts), encoding='utf-8')
         try:
-            typst.compile(str(source), output=str(output), root=str(workdir),
-                          ignore_system_fonts=True)
+            for warning in compile_pdf(parts, workdir / 'notebook.typ', output, workdir):
+                print(f'warning: {warning}', file=sys.stderr)
         except typst.TypstError as error:
             # Typst errors often come from Pandoc output the Typst version
             # does not accept, so the versions help to find the cause.
