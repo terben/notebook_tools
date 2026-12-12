@@ -21,6 +21,7 @@ import re
 import shutil
 import sys
 import tempfile
+from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -31,6 +32,10 @@ try:
     import typst
 except ImportError:
     sys.exit('error: notebook_to_pdf.py needs typst and pypandoc: pip install typst pypandoc_binary')
+
+# Pandoc writes Typst code for its own idea of Typst, and Typst renames things
+# between versions; the fixes below were made for these versions (README).
+TESTED_VERSIONS = 'typst 0.15.2, Pandoc 3.9 (pypandoc_binary 1.17)'
 
 # ![alt](src) or ![alt](<src with spaces> "title"); groups: prefix, src, suffix
 MD_IMAGE = re.compile(r'(!\[[^\]]*\]\(\s*)(<[^>\n]*>|[^\s)]+)((?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\))')
@@ -53,8 +58,9 @@ OLD_FONT_SWITCH = re.compile(r'\{\\(rm|bf|it|sf|tt|cal)\b\s*([^{}]*)\}')
 # \label{...} has no use in the PDF and makes Pandoc fail next to a tag.
 EQUATION_TAG = re.compile(r'\\tag\*?\{([^{}]*)\}')
 EQUATION_LABEL = re.compile(r'\\label\{[^{}]*\}')
-# Pandoc writes an invalid Typst delimiter for vmatrix and Vmatrix.
-BAR_MATRIX = re.compile(r'\\(begin|end)\{([vV])matrix\}')
+# Pandoc writes the invalid Typst delimiter "||" for vmatrix and Vmatrix (and
+# \left\|): vmatrix is rewritten before Pandoc, so "||" left after it is ‖.
+VMATRIX = re.compile(r'\\(begin|end)\{vmatrix\}')
 # A line break \\ just before \end{...} would add an empty row.
 TRAILING_BREAK = re.compile(r'\\\\\s*(?=\\end\{)')
 DISPLAY_MATH = re.compile(r'\$\$(.+?)\$\$', re.DOTALL)
@@ -164,13 +170,8 @@ def prepare_math(source):
     source = OLD_FONT_SWITCH.sub(r'{\\math\1{\2}}', source)
     source = EQUATION_LABEL.sub('', source)
     source = EQUATION_TAG.sub(r'\\qquad (\1)', source)
-    def bar_matrix(match):
-        bar = '|' if match.group(2) == 'v' else r'\|'
-        if match.group(1) == 'begin':
-            return rf'\left{bar}\begin{{matrix}}'
-        return rf'\end{{matrix}}\right{bar}'
-
-    source = BAR_MATRIX.sub(bar_matrix, source)
+    source = VMATRIX.sub(lambda m: r'\left|\begin{matrix}' if m.group(1) == 'begin'
+                         else r'\end{matrix}\right|', source)
     source = DISPLAY_MATH.sub(wrap_line_breaks, source)
     return TRAILING_BREAK.sub('', source)
 
@@ -271,11 +272,18 @@ def notebook_to_typst(nb, images):
                                       'typst', format='commonmark_x')
     converted = converted.replace('\r\n', '\n')
     converted = OLD_SYMBOL.sub(lambda m: OLD_SYMBOLS[m.group(0)], converted)
+    converted = converted.replace('delim: "||"', 'delim: "‖"')
     # Typst refuses links to unknown labels (e.g. anchors of dropped HTML):
     # keep their text only.
-    labels = set(LABEL.findall(converted))
+    # Jupyter anchors keep case and punctuation (#Intro-Part-1.2), Pandoc's
+    # labels do not (intro-part-12), so they are compared in a reduced form.
+    def reduced(label):
+        return re.sub(r'[^\w-]', '', label.lower())
+
+    labels = {reduced(label): label for label in LABEL.findall(converted)}
     converted = INTERNAL_LINK.sub(
-        lambda m: m.group(0) if m.group(1) in labels else '#box', converted)
+        lambda m: f'#link(<{labels[reduced(m.group(1))]}>)' if reduced(m.group(1)) in labels
+        else '#box', converted)
     converted = iter(converted.split(CELL_SEPARATOR))
     parts = [part[1].format(next(converted)) if isinstance(part, tuple) else part
              for part in parts]
@@ -311,7 +319,11 @@ def main():
             typst.compile(str(source), output=str(output), root=str(workdir),
                           ignore_system_fonts=True)
         except typst.TypstError as error:
-            sys.exit(f'error: Typst failed for {notebook}: {error}')
+            # Typst errors often come from Pandoc output the Typst version
+            # does not accept, so the versions help to find the cause.
+            sys.exit(f'error: Typst failed for {notebook}: {error}\n'
+                     f'  (installed: typst {version("typst")}, Pandoc {pypandoc.get_pandoc_version()};'
+                     f' tested: {TESTED_VERSIONS})')
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     print(f'wrote {output}', file=sys.stderr)

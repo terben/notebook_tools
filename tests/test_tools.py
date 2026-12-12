@@ -192,6 +192,16 @@ class NotebookToolsTest(unittest.TestCase):
         run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '-o', self.dir / 'other.pdf')
         self.assertTrue((self.dir / 'other.pdf').is_file())
 
+    def test_notebook_to_pdf_cases(self):
+        """All handled cases convert without error or Pandoc warning; this
+        mainly checks that the installed Pandoc and Typst versions still fit."""
+        if not all(importlib.util.find_spec(m) for m in ('typst', 'pypandoc')):
+            self.skipTest('typst or pypandoc not installed')
+        result = run(sys.executable, ROOT / 'notebook_to_pdf.py',
+                     ROOT / 'tests' / 'notebook_to_pdf_cases.ipynb', '-o', self.dir / 'cases.pdf')
+        self.assertNotIn('WARNING', result.stderr)
+        self.assertTrue((self.dir / 'cases.pdf').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

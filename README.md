@@ -40,6 +40,16 @@ Each tool is a standalone script with no dependencies on the other tools. You ca
 pip install nbformat nbconvert typst pypandoc_binary
 ```
 
+`notebook_to_pdf.py` was tested with typst 0.15.2 and pypandoc_binary 1.17
+(Pandoc 3.9). Pandoc writes Typst code for its own view of Typst, and Typst
+renames things between versions, so other versions may fail on some formulas
+(`error: Typst failed ...`, which also shows the installed versions). To get
+the tested versions:
+
+```sh
+pip install "typst==0.15.2" "pypandoc_binary==1.17"
+```
+
 ## Installation
 
 Clone the repository and put the scripts on your `PATH`, or call them by path:
@@ -125,6 +135,8 @@ Get-ChildItem lectures\*.ipynb | ForEach-Object { python notebook_to_pdf.py $_.F
   - Raw HTML in Markdown cells is dropped, except `<img>` tags (with `alt` and
     `width`) and the content of `<div>`, `<center>` and `<p>` wrappers. HTML
     tables, colours and other styling are lost.
+  - Links to headings (`[...](#Heading-text)`) work; links to anchors
+    defined in raw HTML (`<a id="...">`) become plain text.
   - Remote images become links; missing local images become a short note
     (with a warning on stderr).
   - Code outputs are shown as Markdown or LaTeX (e.g. SymPy formulas, set
@@ -154,6 +166,13 @@ python3 -m unittest discover tests
 ```
 
 The output-clearing test is skipped if `jupyter` is not installed.
+
+[`tests/notebook_to_pdf_cases.ipynb`](tests/notebook_to_pdf_cases.ipynb)
+contains every case `notebook_to_pdf.py` handles on purpose (mostly TeX that
+Jupyter accepts but Pandoc does not). The tests convert it and fail on any
+error or Pandoc warning. After updating typst or pypandoc_binary, also convert
+it by hand and look at the PDF: each case says what it should look like.
+When a new problem is fixed, add a case to this notebook.
 
 ## License
 
