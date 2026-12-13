@@ -40,7 +40,7 @@ Preserve these intended behaviors unless a change is explicitly requested. In pa
 - For behavioral changes, run a few focused checks using representative notebooks, including the embed → extract → restore workflow when relevant.
 - Prefer small integration tests or fixtures over a comprehensive testing framework.
 - Review changes for unnecessary code growth and new dependencies.
-- Update the README when usage, options, behavior, or limitations change.
+- Update the README when usage or options change, and LIMITATIONS.md when behavior or limitations change.
 - Explain non-obvious tradeoffs and remaining limitations briefly in the final report.
 - Do not create commits, push, publish, or change repository remotes unless explicitly asked.
 
@@ -56,7 +56,7 @@ Background and agreed architecture (do not reopen without a new reason):
 - Agreed details: built-in Typst fonts; missing local images → warning plus a note in the PDF, no abort; cells Typst cannot typeset → the same (always on, exit status 0, agreed 2026-12-12); one notebook per call, batches via shell loops (README shows bash and PowerShell).
 - Requirements from the user: a notebook-like look (not pixel-identical), and images embedded in HTML (`<img src="data:...">`, as produced by `embed_images.py`) must be kept.
 
-Handled on purpose (documented limitations are in the README):
+Handled on purpose (documented limitations are in LIMITATIONS.md):
 
 - HTML in Markdown: `<img>` tags become Markdown images (alt, width); `<div>`/`<center>`/`<p>` wrapper tags are removed so their content survives; other raw HTML is dropped.
 - Internal links: Jupyter anchors (`#Intro-Part-1.2`, case and punctuation kept) are matched to Pandoc's labels (`intro-part-12`) in a reduced form (lowercase, only `\w` and `-`); links to unknown labels become plain text (Typst would abort); long words in code/output get zero-width spaces; Windows CRLF from Pandoc is normalized; MIME types map to fixed file extensions (Typst detects formats by extension).
@@ -68,7 +68,7 @@ Handled on purpose (documented limitations are in the README):
 - `\ref{x}`/`\eqref{x}` (in any Markdown cell) become `n`/`(n)` if some cell has `\label{x}` next to `\tag{n}`; otherwise they stay as TeX text. ANSI colour codes are removed from stream, error and `text/plain` outputs.
 - An unreadable notebook (e.g. not JSON) gives `error: cannot read notebook ...` and exit status 1 instead of a traceback.
 - Not handled (rare): `\atop` and other macros texmath does not know stay as TeX source with a Pandoc warning.
-- Review `gutachten.md` (external report, untracked, 2026-12-13), implemented: all Markdown rewrites (math fixes, images, HTML wrappers, `\ref`) run only outside code (`CODE`: fenced ``` and ~~~ blocks, code spans; indented code is not recognized because it looks like nested lists, documented); a code block left open at the end of a cell is closed there; if Pandoc swallows a cell separator (e.g. unclosed `<!--`), each Markdown text is converted alone; Pandoc failures → `error: Pandoc failed ...`, exit 1; invalid base64 in image outputs → warning, text form; red notes for failing outputs show the output's `text/plain` and say `output of cell N`; `-o` equal to the input is refused (exit 2); raw Typst is disabled (`commonmark_x-raw_attribute`); README: limitations per tool, trusted notebooks, `--keep-typst` not compilable on its own, uv command for the tests. Checked: all 56 lecture notebooks in `notebook_test/Week_*` give byte-identical PDFs before and after; tests pass with Python 3.9 and 3.12.
+- Review `gutachten.md` (external report, untracked, 2026-12-13), implemented: all Markdown rewrites (math fixes, images, HTML wrappers, `\ref`) run only outside code (`CODE`: fenced ``` and ~~~ blocks, code spans; indented code is not recognized because it looks like nested lists, documented); a code block left open at the end of a cell is closed there; if Pandoc swallows a cell separator (e.g. unclosed `<!--`), each Markdown text is converted alone; Pandoc failures → `error: Pandoc failed ...`, exit 1; invalid base64 in image outputs → warning, text form; red notes for failing outputs show the output's `text/plain` and say `output of cell N`; `-o` equal to the input is refused (exit 2); raw Typst is disabled (`commonmark_x-raw_attribute`); README: limitations per tool (now in LIMITATIONS.md), trusted notebooks, `--keep-typst` not compilable on its own, uv command for the tests. Checked: all 56 lecture notebooks in `notebook_test/Week_*` give byte-identical PDFs before and after; tests pass with Python 3.9 and 3.12.
 
 Testing history (all on Windows, Python 3.12, Pandoc 3.9, Typst 0.15.2):
 
