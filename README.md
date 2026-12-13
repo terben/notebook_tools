@@ -165,8 +165,13 @@ batch, collect stderr, e.g. `... 2>> pdf_warnings.txt`.
     `\mathcal{R}`; line breaks `\\` in display math outside an environment
     are wrapped in `aligned` (if the formula contains `&`) or `gathered`;
     `vmatrix`/`Vmatrix` become a `matrix` between `|` or `\|`; `\label{...}`
-    is removed. Equation numbers from `\tag{n}` follow the formula instead of
-    being aligned at the right margin.
+    is removed; environments such as `\begin{align}` written without `$$`
+    (at the start of a line) are set as display math; spaces inside inline
+    math (`$ x $`) are removed; `\hspace` in `mm` is converted to `cm`.
+    Equation numbers from `\tag{n}` follow the formula instead of being
+    aligned at the right margin. `\ref{label}` and `\eqref{label}` become the
+    number of an equation with `\label{label}\tag{n}`; references to
+    equations without `\tag` stay as TeX source, as does `\atop`.
   - Very long words in code and outputs get invisible break points, which
     also end up in text copied from the PDF.
 

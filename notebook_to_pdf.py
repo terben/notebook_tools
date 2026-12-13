@@ -60,6 +60,19 @@ OLD_FONT_SWITCH = re.compile(r'\{\\(rm|bf|it|sf|tt|cal)\b\s*([^{}]*)\}')
 # \label{...} has no use in the PDF and makes Pandoc fail next to a tag.
 EQUATION_TAG = re.compile(r'\\tag\*?\{([^{}]*)\}')
 EQUATION_LABEL = re.compile(r'\\label\{[^{}]*\}')
+# \ref{label} and \eqref{label} become the number of a tagged equation.
+LABEL_TAG = re.compile(r'\\label\{([^{}]*)\}\s*\\tag\*?\{([^{}]*)\}|\\tag\*?\{([^{}]*)\}\s*\\label\{([^{}]*)\}')
+EQUATION_REF = re.compile(r'\\(eq)?ref\{([^{}]*)\}')
+# Code and display math are matched first to leave them as they are.
+KEEP = r'```.*?```|`[^`\n]*`|\$\$.*?\$\$'
+# MathJax also typesets environments such as \begin{align} outside $$ (at the
+# start of a line, not indented as code), Pandoc does not.
+BARE_ENVIRONMENT = re.compile(KEEP + r'|^([ ]{0,3})(\\begin\{([A-Za-z]+\*?)\}.*?\\end\{\3\})',
+                              re.DOTALL | re.MULTILINE)
+# Pandoc ignores $ x$ with spaces inside the dollars, MathJax does not.
+SPACED_MATH = re.compile(KEEP + r'|(?<![\\$])\$(?!\$)([ \t]*)([^$\n]*?)([ \t]*)(?<!\\)\$', re.DOTALL)
+# Pandoc's math parser knows no mm (only em, pt, in, cm).
+HSPACE_MM = re.compile(r'\\hspace\{\s*([\d.]+)\s*mm\s*\}')
 # Pandoc writes the invalid Typst delimiter "||" for vmatrix and Vmatrix (and
 # \left\|): vmatrix is rewritten before Pandoc, so "||" left after it is ‖.
 VMATRIX = re.compile(r'\\(begin|end)\{vmatrix\}')
@@ -168,6 +181,11 @@ def wrap_line_breaks(match):
 
 def prepare_math(source):
     """Rewrite TeX math that MathJax accepts but Pandoc rejects or drops."""
+    source = BARE_ENVIRONMENT.sub(
+        lambda m: f'{m.group(1)}$${m.group(2)}$$' if m.group(2) else m.group(0), source)
+    source = SPACED_MATH.sub(
+        lambda m: f'${m.group(2)}$' if m.group(2) and (m.group(1) or m.group(3)) else m.group(0), source)
+    source = HSPACE_MM.sub(lambda m: f'\\hspace{{{float(m.group(1)) / 10:g}cm}}', source)
     source = OLD_FONT_COMMAND.sub(r'\\math\1', source)
     source = OLD_FONT_SWITCH.sub(r'{\\math\1{\2}}', source)
     source = EQUATION_LABEL.sub('', source)
@@ -228,7 +246,7 @@ def output_typst(out, images):
     precedence over images, because SymPy may add a PNG of the same formula.
     """
     if out.output_type == 'stream':
-        text = out.text
+        text = ANSI_ESCAPE.sub('', out.text)
     elif out.output_type == 'error':
         text = ANSI_ESCAPE.sub('', '\n'.join(out.traceback))
     else:
@@ -259,11 +277,25 @@ def notebook_to_typst(nb, images):
     language = (nb.metadata.get('language_info', {}).get('name')
                 or nb.metadata.get('kernelspec', {}).get('language') or 'python')
 
+    # Equation numbers by label, for \ref and \eqref in any Markdown cell.
+    tags = {}
+    for cell in nb.cells:
+        if cell.cell_type == 'markdown':
+            for m in LABEL_TAG.finditer(cell.source):
+                tags[m.group(1) or m.group(4)] = m.group(2) or m.group(3)
+
+    def equation_ref(match):
+        tag = tags.get(match.group(2))
+        if tag is None:
+            return match.group(0)
+        return f'({tag})' if match.group(1) else tag
+
     # The markup is Typst, or (Markdown text, Typst template) for Pandoc.
     parts = []
     for number, cell in enumerate(nb.cells, 1):
         if cell.cell_type == 'markdown':
-            markdown = prepare_markdown(cell.source, cell.get('attachments', {}), images)
+            source = EQUATION_REF.sub(equation_ref, cell.source)
+            markdown = prepare_markdown(source, cell.get('attachments', {}), images)
             parts.append((number, (markdown, '{}'), cell.source))
         elif cell.cell_type == 'code':
             count = cell.execution_count or ' '
