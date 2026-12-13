@@ -208,18 +208,52 @@ class NotebookToolsTest(unittest.TestCase):
         if not all(importlib.util.find_spec(m) for m in ('typst', 'pypandoc')):
             self.skipTest('typst or pypandoc not installed')
         broken_png = base64.b64encode(b'not a png').decode('ascii')
+        md = new_markdown_cell('## Below\nA damaged image: ![x](attachment:bad.png)')
+        md.attachments = {'bad.png': {'image/png': broken_png}}
         nb_path = self.write_nb('broken.ipynb', [
             new_markdown_cell('# Top\nSee [below](#Below).'),
-            new_markdown_cell('## Below\nRaw Typst that fails: `#nonexistent()`{=typst}'),
+            md,
             new_code_cell('plot()', execution_count=1, outputs=[
                 new_output('display_data', {'image/png': broken_png, 'text/plain': '<Figure>'}),
                 new_output('stream', name='stdout', text='still here\n')])])
 
         result = run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path)
-        self.assertIn('warning: cell 2 could not be typeset: unknown variable', result.stderr)
-        self.assertIn('warning: cell 3 could not be typeset: failed to decode image', result.stderr)
+        self.assertIn('warning: cell 2 could not be typeset: failed to decode image', result.stderr)
+        self.assertIn('warning: output of cell 3 could not be typeset: failed to decode image',
+                      result.stderr)
         self.assertNotIn('cell 1 ', result.stderr)  # the link to the replaced cell still works
         self.assertTrue((self.dir / 'broken.pdf').read_bytes().startswith(b'%PDF'))
+
+    def test_notebook_to_pdf_damaged_input(self):
+        """Damaged cells and outputs give warnings, not tracebacks; code in
+        Markdown stays unchanged; the notebook is never overwritten."""
+        if not all(importlib.util.find_spec(m) for m in ('typst', 'pypandoc')):
+            self.skipTest('typst or pypandoc not installed')
+        nb_path = self.write_nb('damaged.ipynb', [
+            new_markdown_cell('# Code\n```latex\n\\label{eq:a} {\\bf x} \\tag{1} ![p](plot.png)\n```\n'
+                              'and `\\label{b}`, raw Typst `#nonexistent()`{=typst}'),
+            new_markdown_cell('# Comment\n<!-- not closed'),  # swallows the cell separator
+            new_markdown_cell('# Fence\n```python\nprint(1)'),  # closed at the end of the cell
+            new_markdown_cell('# After'),
+            new_code_cell('plot()', execution_count=1, outputs=[
+                new_output('display_data', {'image/png': 'not base64!', 'text/plain': '<Figure>'})])])
+
+        result = run(sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '--keep-typst')
+        self.assertEqual(result.stderr.count('warning:'), 1)
+        self.assertIn('warning: invalid image/png output', result.stderr)
+        typ = (self.dir / 'damaged.typ').read_text(encoding='utf-8')
+        self.assertIn('\\label{eq:a} {\\bf x} \\tag{1} ![p](plot.png)', typ)
+        self.assertIn('`\\label{b}`', typ)
+        self.assertIn('`#nonexistent()`', typ)
+        self.assertIn('= After', typ)
+        self.assertIn('"<Figure>"', typ)
+
+        before = nb_path.read_bytes()
+        failed = subprocess.run([sys.executable, ROOT / 'notebook_to_pdf.py', nb_path, '-o', nb_path],
+                                capture_output=True, text=True)
+        self.assertEqual(failed.returncode, 2)
+        self.assertIn('would overwrite', failed.stderr)
+        self.assertEqual(nb_path.read_bytes(), before)
 
 
 if __name__ == '__main__':

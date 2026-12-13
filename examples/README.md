@@ -1,6 +1,6 @@
 # Examples
 
-A small exercise notebook to try the four tools without preparing your own material:
+A small exercise notebook to try the five tools without preparing your own material:
 
 - `exercise.ipynb`: teacher version of a short exercise ("sums of squares")
   with a saved output, a code solution cell (`## SOLUTION`), a Markdown

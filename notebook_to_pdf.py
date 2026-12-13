@@ -11,8 +11,10 @@ attachments, data URIs and local files (relative to the notebook directory).
 Remote images become links. Other raw HTML in Markdown cells is dropped. Code
 outputs are rendered as Markdown or LaTeX (e.g. SymPy formulas), images (PNG,
 JPEG, GIF, SVG) or plain text. Cells that Typst cannot typeset are replaced
-by a note with the error and their source, with a warning on stderr; the
-PDF is still written.
+by a note with the error and their source (for outputs: their plain text),
+with a warning on stderr; the PDF is still written. Code in Markdown cells
+is left as it is. Meant for trusted notebooks: local images are read from
+any path the notebook refers to.
 """
 import argparse
 import base64
@@ -63,8 +65,13 @@ EQUATION_LABEL = re.compile(r'\\label\{[^{}]*\}')
 # \ref{label} and \eqref{label} become the number of a tagged equation.
 LABEL_TAG = re.compile(r'\\label\{([^{}]*)\}\s*\\tag\*?\{([^{}]*)\}|\\tag\*?\{([^{}]*)\}\s*\\label\{([^{}]*)\}')
 EQUATION_REF = re.compile(r'\\(eq)?ref\{([^{}]*)\}')
-# Code and display math are matched first to leave them as they are.
-KEEP = r'```.*?```|`[^`\n]*`|\$\$.*?\$\$'
+# Code in Markdown, which the rewrites below must leave alone: fenced blocks
+# (group 2 matches if the block is not closed in the cell) and code spans.
+# Indented code blocks are not recognized (they look like nested list items).
+CODE = re.compile(r'^[ ]{0,3}(`{3,}(?=[^`\n]*$)|~{3,}).*?(?:\n[ ]{0,3}\1[ \t]*$|(\Z))'
+                  r'|``[^\n]*?``|`[^`\n]*`', re.DOTALL | re.MULTILINE)
+# Display math is matched first to leave it as it is.
+KEEP = r'\$\$.*?\$\$'
 # MathJax also typesets environments such as \begin{align} outside $$ (at the
 # start of a line, not indented as code), Pandoc does not.
 BARE_ENVIRONMENT = re.compile(KEEP + r'|^([ ]{0,3})(\\begin\{([A-Za-z]+\*?)\}.*?\\end\{\3\})',
@@ -86,6 +93,8 @@ OLD_SYMBOLS = {'dot.circle.big': '⨀', 'times.circle.big': '⨂', 'dot.circle':
                'minus.circle': '⊖', 'times.circle': '⊗', 'dash.circle': '⊝'}
 OLD_SYMBOL = re.compile(r'(?<![A-Za-z.])(?:' + '|'.join(map(re.escape, OLD_SYMBOLS)) + r')(?![A-Za-z])')
 CELL_SEPARATOR = 'NOTEBOOKTOPDFCELLSEPARATOR'
+# Raw Typst in Markdown (`...`{=typst}) is not passed through.
+MARKDOWN_FORMAT = 'commonmark_x-raw_attribute'
 # Typst recognizes image formats by file extension.
 EXTENSIONS = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif',
               'image/svg+xml': '.svg', 'image/webp': '.webp'}
@@ -164,6 +173,15 @@ class ImageStore:
         return self.add(path.read_bytes(), path.suffix)
 
 
+def outside_code(function, source):
+    """Apply function to the parts of the Markdown source outside code."""
+    result, start = [], 0
+    for match in CODE.finditer(source):
+        result += [function(source[start:match.start()]), match.group(0)]
+        start = match.end()
+    return ''.join(result) + function(source[start:])
+
+
 def wrap_line_breaks(match):
     """Wrap display math with line breaks \\\\ outside any environment, which
     MathJax accepts but Pandoc does not, in aligned (with &) or gathered."""
@@ -197,10 +215,12 @@ def prepare_math(source):
 
 
 def prepare_markdown(source, attachments, images):
-    """Point image references to files in the working directory and fix math.
+    """Point image references to files in the working directory and fix math,
+    outside code.
 
     HTML <img> tags become Markdown images (keeping alt and width), because
-    raw HTML does not survive the conversion to Typst.
+    raw HTML does not survive the conversion to Typst. A code block left open
+    is closed, as Jupyter does at the end of a cell.
     """
     def image_markdown(alt, src, width=''):
         name = images.from_src(src, attachments)
@@ -223,8 +243,12 @@ def prepare_markdown(source, attachments, images):
             return match.group(0)
         return image_markdown(attrs.get('alt', ''), attrs['src'], attrs.get('width', ''))
 
-    source = HTML_IMAGE.sub(replace_html, MD_IMAGE.sub(replace_md, source))
-    return HTML_WRAPPER.sub('\n', prepare_math(source))
+    def fix(text):
+        text = HTML_IMAGE.sub(replace_html, MD_IMAGE.sub(replace_md, text))
+        return HTML_WRAPPER.sub('\n', prepare_math(text))
+
+    unclosed = [m.group(1) for m in CODE.finditer(source) if m.group(2) is not None]
+    return outside_code(fix, source) + (f'\n{unclosed[0]}' if unclosed else '')
 
 
 def typst_string(text):
@@ -264,16 +288,31 @@ def output_typst(out, images):
         for mime in OUTPUT_IMAGES:
             if mime in data:
                 content = data[mime]
-                raw = content.encode() if mime == 'image/svg+xml' else base64.b64decode(content)
+                try:
+                    raw = content.encode() if mime == 'image/svg+xml' else base64.b64decode(content)
+                except ValueError:  # the text form below is used instead
+                    print(f'warning: invalid {mime} output', file=sys.stderr)
+                    break
                 return f'#output(image({typst_string(images.add(raw, EXTENSIONS[mime]))}))\n'
         text = ANSI_ESCAPE.sub('', data.get('text/plain', ''))
     text = text.rstrip('\n')
     return f'#output({typst_raw(text)})\n' if text else ''
 
 
+def markdown_to_typst(texts):
+    """Convert Markdown texts to Typst with as few Pandoc calls as possible."""
+    # One Pandoc call for all texts keeps the conversion fast.
+    converted = pypandoc.convert_text(f'\n\n{CELL_SEPARATOR}\n\n'.join(texts),
+                                      'typst', format=MARKDOWN_FORMAT).split(CELL_SEPARATOR)
+    if len(converted) != len(texts):  # e.g. an unclosed <!-- swallowed a separator
+        converted = [pypandoc.convert_text(text, 'typst', format=MARKDOWN_FORMAT) for text in texts]
+    return [text.replace('\r\n', '\n') for text in converted]
+
+
 def notebook_to_typst(nb, images):
-    """Return the Typst parts of nb as (cell number, Typst markup, source text
-    to show if the part fails); images are written via images."""
+    """Return the Typst parts of nb as (name such as 'cell 3', Typst markup,
+    text to show if the part fails: the source, or an output's plain text);
+    images are written via images."""
     language = (nb.metadata.get('language_info', {}).get('name')
                 or nb.metadata.get('kernelspec', {}).get('language') or 'python')
 
@@ -294,22 +333,21 @@ def notebook_to_typst(nb, images):
     parts = []
     for number, cell in enumerate(nb.cells, 1):
         if cell.cell_type == 'markdown':
-            source = EQUATION_REF.sub(equation_ref, cell.source)
+            source = outside_code(lambda text: EQUATION_REF.sub(equation_ref, text), cell.source)
             markdown = prepare_markdown(source, cell.get('attachments', {}), images)
-            parts.append((number, (markdown, '{}'), cell.source))
+            parts.append((f'cell {number}', (markdown, '{}'), cell.source))
         elif cell.cell_type == 'code':
             count = cell.execution_count or ' '
-            parts.append((number, f'#prompt("In [{count}]:")\n#code({typst_raw(cell.source, language)})\n',
+            parts.append((f'cell {number}',
+                          f'#prompt("In [{count}]:")\n#code({typst_raw(cell.source, language)})\n',
                           cell.source))
-            parts.extend((number, output_typst(out, images), '') for out in cell.outputs)
+            parts.extend((f'output of cell {number}', output_typst(out, images),
+                          ANSI_ESCAPE.sub('', out.get('data', {}).get('text/plain', '')))
+                         for out in cell.outputs)
 
-    # One Pandoc call for all Markdown keeps the conversion fast.
     markdown = [markup[0] for _, markup, _ in parts if isinstance(markup, tuple)]
-    converted = pypandoc.convert_text(f'\n\n{CELL_SEPARATOR}\n\n'.join(markdown),
-                                      'typst', format='commonmark_x')
-    converted = converted.replace('\r\n', '\n')
-    converted = OLD_SYMBOL.sub(lambda m: OLD_SYMBOLS[m.group(0)], converted)
-    converted = converted.replace('delim: "||"', 'delim: "‖"')
+    converted = markdown_to_typst(markdown)
+
     # Typst refuses links to unknown labels (e.g. anchors of dropped HTML):
     # keep their text only.
     # Jupyter anchors keep case and punctuation (#Intro-Part-1.2), Pandoc's
@@ -317,13 +355,18 @@ def notebook_to_typst(nb, images):
     def reduced(label):
         return re.sub(r'[^\w-]', '', label.lower())
 
-    labels = {reduced(label): label for label in LABEL.findall(converted)}
-    converted = INTERNAL_LINK.sub(
-        lambda m: f'#link(<{labels[reduced(m.group(1))]}>)' if reduced(m.group(1)) in labels
-        else '#box', converted)
-    converted = iter(converted.split(CELL_SEPARATOR))
-    return [(number, markup[1].format(next(converted)) if isinstance(markup, tuple) else markup, text)
-            for number, markup, text in parts]
+    labels = {reduced(label): label for label in LABEL.findall('\n'.join(converted))}
+
+    def fix(typst_text):
+        typst_text = OLD_SYMBOL.sub(lambda m: OLD_SYMBOLS[m.group(0)], typst_text)
+        typst_text = typst_text.replace('delim: "||"', 'delim: "‖"')
+        return INTERNAL_LINK.sub(
+            lambda m: f'#link(<{labels[reduced(m.group(1))]}>)' if reduced(m.group(1)) in labels
+            else '#box', typst_text)
+
+    converted = iter(map(fix, converted))
+    return [(name, markup[1].format(next(converted)) if isinstance(markup, tuple) else markup, text)
+            for name, markup, text in parts]
 
 
 def compile_pdf(parts, source, output, workdir):
@@ -347,18 +390,18 @@ def compile_pdf(parts, source, output, workdir):
     # Labels of other parts, so that links to them work in a part on its own.
     labels = set(LABEL.findall('\n'.join(markup for _, markup, _ in parts)))
     warnings = []
-    for i, (number, markup, text) in enumerate(parts):
+    for i, (name, markup, text) in enumerate(parts):
         own_labels = set(LABEL.findall(markup))
         try:
             compile_typst(markup + ''.join(f'\n#metadata(none) <{label}>' for label in labels - own_labels))
         except typst.TypstError as error:
-            message = f'cell {number} could not be typeset: {str(error)[:200]}'
+            message = f'{name} could not be typeset: {str(error)[:200]}'
             warnings.append(message)
             note = f'#text(fill: red, {typst_string(message[0].upper() + message[1:])})'
             if text:
                 note += f'\n#{typst_raw(text)}'
             # keep the labels, so that links to this cell still work
-            parts[i] = (number, f'#block(width: 100%, stroke: 0.5pt + red, inset: 6pt)[{note}]\n'
+            parts[i] = (name, f'#block(width: 100%, stroke: 0.5pt + red, inset: 6pt)[{note}]\n'
                         + ''.join(f'#metadata(none) <{label}>\n' for label in own_labels), text)
     compile_typst('\n'.join(markup for _, markup, _ in parts), output)
     return warnings
@@ -370,13 +413,17 @@ def main():
     parser.add_argument('notebook', help='input notebook')
     parser.add_argument('-o', '--output', help='output PDF (default: NOTEBOOK.pdf)')
     parser.add_argument('--keep-typst', action='store_true',
-                        help='also write the generated Typst source next to the PDF (for debugging)')
+                        help='also write the generated Typst source next to the PDF (for debugging; '
+                             'its images are in a temporary directory that is deleted, so it '
+                             'does not compile on its own)')
     args = parser.parse_args()
 
     notebook = Path(args.notebook)
     output = Path(args.output) if args.output else notebook.with_suffix('.pdf')
     if not notebook.is_file():
         parser.error(f'notebook not found: {notebook}')
+    if output.resolve() == notebook.resolve():
+        parser.error(f'output would overwrite the notebook: {output}')
     try:
         nb = nbformat.read(notebook, as_version=4)
     except Exception as error:  # e.g. not JSON (a damaged file)
@@ -384,7 +431,10 @@ def main():
 
     workdir = Path(tempfile.mkdtemp(prefix='notebook_to_pdf_'))
     try:
-        parts = notebook_to_typst(nb, ImageStore(workdir, notebook.parent))
+        try:
+            parts = notebook_to_typst(nb, ImageStore(workdir, notebook.parent))
+        except RuntimeError as error:  # raised by pypandoc if Pandoc fails
+            sys.exit(f'error: Pandoc failed for {notebook}: {str(error)[:300]}')
         if args.keep_typst:  # the complete document, even if parts fail later
             output.with_suffix('.typ').write_text(
                 PREAMBLE + '\n'.join(markup for _, markup, _ in parts), encoding='utf-8')
